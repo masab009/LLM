@@ -14,8 +14,8 @@ from huggingface_hub import snapshot_download
 
 load_dotenv(Path(__file__).parent / ".env")
 
-MODEL_REPO   = "google/gemma-4-E4B"
-DOWNLOAD_DIR = "/media/vector/Seagate-2TB/RBT/models/gemma-4-E4B"
+MODEL_REPO   = "google/gemma-4-E4B-it"
+DOWNLOAD_DIR = "/media/vector/Seagate-2TB/RBT/models/gemma-4-E4B-it"
 HF_TOKEN     = os.environ.get("HF_TOKEN", "")
 
 
@@ -34,6 +34,7 @@ def main():
     snapshot_download(
         repo_id=MODEL_REPO,
         local_dir=DOWNLOAD_DIR,
+        local_dir_use_symlinks=False,  # write files directly, no HF cache copy
         token=HF_TOKEN,
         ignore_patterns=["*.msgpack", "flax_model*", "tf_model*"],
     )

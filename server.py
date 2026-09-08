@@ -37,11 +37,11 @@ from loguru import logger
 # =========================
 # Config
 # =========================
-MODEL_NAME = os.getenv("MODEL_NAME", "VECTORinc/UrduLLM-4B-Distilled")
+MODEL_NAME = os.getenv("MODEL_NAME", "")
 print(f"Using model: {MODEL_NAME}")
 DTYPE = os.getenv("DTYPE", "bfloat16")
 
-MAX_MODEL_LEN = int(os.getenv("MAX_MODEL_LEN", "4096"))
+MAX_MODEL_LEN = int(os.getenv("MAX_MODEL_LEN", "10240"))
 GPU_MEM_UTIL = float(os.getenv("GPU_MEM_UTIL", "0.95"))
 CPU_OFFLOAD_GB = float(os.getenv("CPU_OFFLOAD_GB", "0"))
 
@@ -331,6 +331,9 @@ async def generate(body: GenerateIn, request: Request):
             nonlocal t_first
             last_count: Dict[int, int] = {}
             full_json_parts: List[str] = []  # <--- COLLECT ONLY SCHEMA RESPONSES
+            # Tracks the fully-decoded text seen so far per output sequence.
+            # Used for incremental decode so spaces are rendered correctly.
+            prev_decoded: Dict[int, str] = {}
 
             try:
                 yield ":" + (" " * 2048) + "\n\n"
@@ -360,20 +363,30 @@ async def generate(body: GenerateIn, request: Request):
                         tids = list(getattr(o, 'token_ids', []) or [])
                         start = max(0, last_count.get(i, 0))
 
-                        for j in range(start, len(tids)):
-                            if t_first is None:
-                                t_first = time.perf_counter()
-                                ttft_ms = (t_first - t_req) * 1000.0
-                                yield f"data: {json.dumps({'event':'ttft','ms':round(ttft_ms,3),'req_id':req_id})}\n\n"
+                        if len(tids) <= start:
+                            last_count[i] = len(tids)
+                            continue
 
-                            tid = int(tids[j])
-                            tok = tokenizer.decode([tid], skip_special_tokens=False, clean_up_tokenization_spaces=False)
+                        if t_first is None:
+                            t_first = time.perf_counter()
+                            ttft_ms = (t_first - t_req) * 1000.0
+                            yield f"data: {json.dumps({'event':'ttft','ms':round(ttft_ms,3),'req_id':req_id})}\n\n"
 
-                            # === CAPTURE SCHEMA OUTPUT ONLY ===
-                            if guided is not None:
-                                full_json_parts.append(tok)
+                        # Use o.text directly: vLLM applies stop-string stripping here,
+                        # so <end_of_turn> and similar tokens are already excluded.
+                        # This avoids manual tokenizer.decode() issues with space handling
+                        # and partial special-token strings spanning multiple chunks.
+                        full_text = getattr(o, 'text', '') or ''
+                        prev_text = prev_decoded.get(i, "")
+                        tok = full_text[len(prev_text):]
+                        prev_decoded[i] = full_text
 
-                            yield f"data: {json.dumps({'event':'token','index':i,'seq_id':j,'token_id':tid,'text':tok}, ensure_ascii=False)}\n\n"
+                        # === CAPTURE SCHEMA OUTPUT ONLY ===
+                        if guided is not None:
+                            full_json_parts.append(tok)
+
+                        if tok:
+                            yield f"data: {json.dumps({'event':'token','index':i,'seq_id':start,'token_id':int(tids[-1]),'text':tok}, ensure_ascii=False)}\n\n"
                             emitted = True
 
                         last_count[i] = len(tids)
